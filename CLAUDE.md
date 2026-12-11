@@ -13,3 +13,7 @@ Never merge blindly. First review the diff of `images/nginx/rootfs/build.sh` (it
 ## Git
 
 Never push to a branch whose PR is already merged: check `gh pr list --head <branch> --state all` first and branch again from `keletes`.
+
+## Alerts
+
+`.github/dependabot.yml` (actions and Dockerfile bases) and `.github/workflows/version-watch.yml` (weekly: nginx, ModSecurity, CRS, LuaJIT and Forkline releases against `build.sh`/`TAG`, one `version-watch` issue per newer version) only alert. We never auto-merge; the bump policy above still applies to every update.
