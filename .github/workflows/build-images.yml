@@ -1,0 +1,135 @@
+name: Build images
+
+# Builds the nginx base, the controller (on top of that base, by digest) and
+# kube-webhook-certgen from this checkout (linux/amd64) and pushes them to the
+# DigitalOcean registry. Triggered only by our own `build-*` tags or by hand.
+on:
+  push:
+    tags:
+      - 'build-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag (build-<version>, e.g. build-2026.12.9)'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-images
+  cancel-in-progress: false
+
+env:
+  REGISTRY: registry.digitalocean.com/keletes/ingress-nginx
+  IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Validate the tag
+        run: |
+          [[ "${IMAGE_TAG}" =~ ^build-[A-Za-z0-9._-]+$ ]] || { echo "invalid tag: ${IMAGE_TAG}"; exit 1; }
+
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # digitalocean/action-doctl v2.5.2
+      - name: Install doctl
+        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      # docker/setup-buildx-action v4.4.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      # actions/setup-go v7.1.0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: GOLANG_VERSION
+          cache: false
+
+      # nginx base: compiles nginx and modules from source, takes a while.
+      # The registry login is renewed before every push (the token expires).
+      - name: Log in to the DigitalOcean registry
+        run: doctl registry login --expiry-seconds 7200
+      # docker/build-push-action v7.4.0
+      - name: Build and push the nginx base image
+        id: nginx
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: images/nginx/rootfs
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.REGISTRY }}/nginx:${{ env.IMAGE_TAG }}
+
+      # controller: Go binaries first (rootfs/bin/amd64), then the image on top
+      # of the nginx image just built, referenced by digest.
+      - name: Build the controller binaries
+        env:
+          PKG: k8s.io/ingress-nginx
+          ARCH: amd64
+          REPO_INFO: https://github.com/${{ github.repository }}
+        run: |
+          COMMIT_SHA="git-$(git rev-parse --short HEAD)"
+          export COMMIT_SHA
+          export TAG="${IMAGE_TAG}"
+          sh build/build.sh
+      - name: Log in to the DigitalOcean registry
+        run: doctl registry login --expiry-seconds 7200
+      - name: Build and push the controller image
+        id: controller
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: rootfs
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          build-args: |
+            BASE_IMAGE=${{ env.REGISTRY }}/nginx@${{ steps.nginx.outputs.digest }}
+            VERSION=${{ env.IMAGE_TAG }}
+            COMMIT_SHA=${{ github.sha }}
+            BUILD_ID=${{ github.run_id }}
+          tags: ${{ env.REGISTRY }}/controller:${{ env.IMAGE_TAG }}
+
+      # kube-webhook-certgen is built here too (Go, distroless runtime).
+      - name: Read the Go version
+        id: go
+        run: echo "version=$(cat GOLANG_VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Build and push the kube-webhook-certgen image
+        id: certgen
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: images/kube-webhook-certgen/rootfs
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          build-args: |
+            GOLANG_VERSION=${{ steps.go.outputs.version }}
+          tags: ${{ env.REGISTRY }}/kube-webhook-certgen:${{ env.IMAGE_TAG }}
+
+      - name: Summary
+        env:
+          NGINX_DIGEST: ${{ steps.nginx.outputs.digest }}
+          CONTROLLER_DIGEST: ${{ steps.controller.outputs.digest }}
+          CERTGEN_DIGEST: ${{ steps.certgen.outputs.digest }}
+        run: |
+          {
+            echo "### Images (${IMAGE_TAG}, linux/amd64)"
+            echo
+            echo '| image | digest |'
+            echo '|---|---|'
+            echo "| \`${REGISTRY}/nginx\` | \`${NGINX_DIGEST}\` |"
+            echo "| \`${REGISTRY}/controller\` | \`${CONTROLLER_DIGEST}\` |"
+            echo "| \`${REGISTRY}/kube-webhook-certgen\` | \`${CERTGEN_DIGEST}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for i in nginx controller kube-webhook-certgen; do
+            docker buildx imagetools inspect "${REGISTRY}/${i}:${IMAGE_TAG}" | head -3
+          done

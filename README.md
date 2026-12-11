@@ -1,3 +1,7 @@
+> **Downstream fork (keletes).** Pinned copy of the Forkline fork at tag 2026.12.9; it does not auto-sync.
+> It differs only in CI: all inherited workflows are removed and `.github/workflows/build-images.yml` builds the nginx, controller and kube-webhook-certgen images into our own registry.
+> Read `CLAUDE.md` before moving to a newer Forkline commit.
+
 # Ingress NGINX Controller
 
 > **⚠️ Maintenance Mode — Forkline Maintained Fork**
