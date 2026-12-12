@@ -1,0 +1,15 @@
+# Alert-only: pull requests are reviewed by hand, never auto-merged.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directories:
+      - /images/nginx/rootfs
+      - /images/kube-webhook-certgen/rootfs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

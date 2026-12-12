@@ -1,0 +1,92 @@
+name: Version watch
+
+# Weekly check of the versions we build against the latest upstream ones.
+# Opens one issue per newer component (deduplicated by title); nothing else.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Compare versions and open issues
+        run: |
+          set -euo pipefail
+          build=images/nginx/rootfs/build.sh
+          ours() { sed -n "s/^export $1=//p" "$build" | head -n1; }
+
+          # Open one issue unless an open one with the same title exists.
+          notify() { # name ours latest url
+            local name=$1 cur=$2 new=$3 url=$4 title body
+            [ "$(printf '%s\n%s\n' "${cur#v}" "${new#v}" | sort -V | tail -n1)" = "${new#v}" ] || return 0
+            [ "${cur#v}" != "${new#v}" ] || return 0
+            title="${name} ${new} available (we build ${cur})"
+            if gh issue list --state open --label version-watch --search "\"${title}\" in:title" \
+                 --json title --jq '.[].title' | grep -Fxq -- "${title}"; then
+              echo "issue already open: ${title}"; return 0
+            fi
+            body="Newer ${name} found upstream.
+
+          - We build: \`${cur}\`
+          - Latest: \`${new}\`
+          - Release: ${url}"
+            if [ "${name}" = nginx ]; then
+              body="${body}
+          - Security advisories: https://nginx.org/en/security_advisories.html"
+            fi
+            body="${body}
+
+          Review the upstream changes before bumping."
+            gh issue create --title "${title}" --label version-watch --body "${body}"
+          }
+
+          latest_tag() { # repo regex: highest matching tag by version order
+            local out
+            out=$(gh api --paginate "repos/$1/tags?per_page=100" --jq '.[].name' | grep -E "$2" | sed 's/^release-//' | sort -V | tail -n1)
+            [ -n "${out}" ] || { echo "no tag found for $1" >&2; exit 1; }
+            printf '%s' "${out}"
+          }
+          latest_release() { # repo
+            local out
+            out=$(gh api "repos/$1/releases/latest" --jq .tag_name)
+            [ -n "${out}" ] || { echo "no release found for $1" >&2; exit 1; }
+            printf '%s' "${out}"
+          }
+
+          gh label list --json name --jq '.[].name' | grep -Fxq version-watch \
+            || gh label create version-watch --description "Newer upstream version available" --color 0e8a16
+
+          # nginx: newest overall (mainline) and newest even-minor (stable).
+          nginx_now=$(ours NGINX_VERSION)
+          for pattern in '^release-[0-9]+\.[0-9]+\.[0-9]+$' '^release-[0-9]+\.[0-9]*[02468]\.[0-9]+$'; do
+            notify nginx "${nginx_now}" "$(latest_tag nginx/nginx "${pattern}")" "https://nginx.org/en/CHANGES"
+          done
+
+          notify ModSecurity "$(ours MODSECURITY_LIB_VERSION)" \
+            "$(latest_tag owasp-modsecurity/ModSecurity '^v3\.[0-9]+\.[0-9]+$')" \
+            "https://github.com/owasp-modsecurity/ModSecurity/releases"
+          notify "OWASP CRS" "$(ours OWASP_MODSECURITY_CRS_VERSION)" \
+            "$(latest_release coreruleset/coreruleset)" \
+            "https://github.com/coreruleset/coreruleset/releases"
+          notify LuaJIT "$(ours LUAJIT_VERSION)" \
+            "$(latest_tag openresty/luajit2 '^v2\.1-[0-9]{8}$')" \
+            "https://github.com/openresty/luajit2/tags"
+          notify "forkline/ingress-nginx" "$(tr -d '[:space:]' < TAG)" \
+            "$(latest_release forkline/ingress-nginx)" \
+            "https://github.com/forkline/ingress-nginx/releases"
