@@ -17,3 +17,7 @@ Never push to a branch whose PR is already merged: check `gh pr list --head <bra
 ## Alerts
 
 `.github/dependabot.yml` (actions and Dockerfile bases) and `.github/workflows/version-watch.yml` (weekly: nginx, ModSecurity, CRS, LuaJIT and Forkline releases against `build.sh`/`TAG`, one `version-watch` issue per newer version) only alert. We never auto-merge; the bump policy above still applies to every update.
+
+## Chart
+
+`.github/workflows/publish-chart.yml` pushes `charts/ingress-nginx` (version from `Chart.yaml`) to `oci://registry.digitalocean.com/keletes/ingress-nginx/charts` on `build-*` tags or manual dispatch with a `ref`; the chart's image defaults stay upstream's, consumers override them.

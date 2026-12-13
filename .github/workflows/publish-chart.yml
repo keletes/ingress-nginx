@@ -1,0 +1,57 @@
+name: Publish chart
+
+# Packages charts/ingress-nginx and pushes it as an OCI chart to the
+# DigitalOcean registry; the chart version is the one in Chart.yaml.
+on:
+  push:
+    tags:
+      - 'build-*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref (tag or branch) to package, e.g. build-2026.12.9'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-chart
+  cancel-in-progress: false
+
+env:
+  CHART_REPO: oci://registry.digitalocean.com/keletes/ingress-nginx/charts
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          persist-credentials: false
+
+      # digitalocean/action-doctl v2.5.2
+      - name: Install doctl
+        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      - name: Log in to the DigitalOcean registry
+        run: doctl registry login --expiry-seconds 1200
+
+      - name: Package and push the chart
+        run: |
+          set -euo pipefail
+          helm package charts/ingress-nginx --destination "${RUNNER_TEMP}/chart"
+          pkg=$(ls "${RUNNER_TEMP}"/chart/ingress-nginx-*.tgz)
+          helm push "${pkg}" "${CHART_REPO}" 2>&1 | tee "${RUNNER_TEMP}/push.log"
+          digest=$(sed -n 's/^Digest: //p' "${RUNNER_TEMP}/push.log" | tail -n1)
+          [ -n "${digest}" ] || { echo "no digest in helm push output" >&2; exit 1; }
+          {
+            echo "### Chart"
+            echo
+            echo "\`${CHART_REPO}/ingress-nginx\` \`$(basename "${pkg}" .tgz)\` digest \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
